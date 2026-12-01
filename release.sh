@@ -98,6 +98,10 @@ echo "Step 2: Updating updates.json..."
 XPI_FILE="zotero-odf-scan-v${VERSION}.xpi"
 UPDATE_URL="https://github.com/Juris-M/zotero-odf-scan-plugin/releases/download/v${VERSION}/${XPI_FILE}"
 
+# Zotero version range comes from manifest.json so the two never disagree
+MIN_ZOTERO=$(grep '"strict_min_version"' manifest.json | cut -d'"' -f4)
+MAX_ZOTERO=$(grep '"strict_max_version"' manifest.json | cut -d'"' -f4)
+
 # Create temporary updates.json with new version
 cat > updates.json <<EOF
 {
@@ -109,8 +113,8 @@ cat > updates.json <<EOF
           "update_link": "$UPDATE_URL",
           "applications": {
             "zotero": {
-              "strict_min_version": "7.0",
-              "strict_max_version": "9.0.*"
+              "strict_min_version": "$MIN_ZOTERO",
+              "strict_max_version": "$MAX_ZOTERO"
             }
           }
         }
@@ -120,7 +124,7 @@ cat > updates.json <<EOF
 }
 EOF
 
-echo "Updated updates.json for Zotero 7-9 compatibility"
+echo "Updated updates.json for Zotero $MIN_ZOTERO - $MAX_ZOTERO"
 
 # Build the XPI
 echo ""

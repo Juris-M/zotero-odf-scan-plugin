@@ -6,3 +6,4 @@ node_modules
 .claude/settings.local.json
 *.docx
 
+testDocuments/

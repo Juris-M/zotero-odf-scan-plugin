@@ -55,13 +55,13 @@ describe('pandocToCitationsDirect', () => {
         assert.ok(result.includes('JONES2019'), 'should include second item');
     });
 
-    it('[@smith2020, chap. 3] → citationItem has locator "ch. 3" and label "chapter"', async () => {
+    it('[@smith2020, chap. 3] → citationItem has locator "3" and label "chapter"', async () => {
         const input = '<w:p><w:r><w:t>[@smith2020, chap. 3]</w:t></w:r></w:p>';
         const result = await DOCXScan.pandocToCitationsDirect(input);
         const jsonMatch = result.match(/CSL_CITATION ({.*?}) /);
         assert.ok(jsonMatch, 'should contain citation JSON');
         const data = JSON.parse(jsonMatch[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
-        assert.equal(data.citationItems[0].locator, 'ch. 3');
+        assert.equal(data.citationItems[0].locator, '3');
         assert.equal(data.citationItems[0].label, 'chapter');
     });
 
@@ -93,7 +93,7 @@ describe('pandocToCitationsDirect', () => {
         const jsonMatch = result.match(/CSL_CITATION ({.*?}) /);
         const data = JSON.parse(jsonMatch[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&'));
         assert.equal(data.citationItems[0]['suppress-author'], true);
-        assert.equal(data.citationItems[0].locator, 'p. 33');
+        assert.equal(data.citationItems[0].locator, '33');
         // Space between author name and field, space before trailing text
         assert.ok(result.includes('Smith '), 'should have space after author name');
         assert.ok(result.match(/fldCharType="end".*?<w:t xml:space="preserve"> says\./s), 'should preserve space before "says"');

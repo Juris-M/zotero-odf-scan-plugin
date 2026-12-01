@@ -70,6 +70,21 @@ var Zotero_ODFScanDialog = {
             Zotero.debug("ODF Scan Dialog: Error loading prefs: " + e);
         }
 
+        // Restore and remember the conversion direction
+        const radioGroup = document.getElementById('conversion-direction');
+        try {
+            const lastMode = Zotero.Prefs.get("ODFScan.outputMode");
+            const radio = lastMode && radioGroup.querySelector(`radio[value="${lastMode}"]`);
+            if (radio) {
+                radioGroup.selectedItem = radio;
+            }
+        } catch (e) {
+            Zotero.debug("ODF Scan Dialog: Error restoring direction: " + e);
+        }
+        radioGroup.addEventListener('command', () => {
+            Zotero.Prefs.set("ODFScan.outputMode", this.getConversionDirection());
+        });
+
         await this.updateUI();
 
         Zotero.debug("ODF Scan Dialog: Initialized");
@@ -172,6 +187,7 @@ var Zotero_ODFScanDialog = {
 
             // Get conversion direction and detect file type
             let outputMode = this.getConversionDirection();
+            Zotero.Prefs.set("ODFScan.outputMode", outputMode);
             let fileType = this.getFileType();
             Zotero.debug(`ODF Scan: File type: ${fileType}, direction: ${outputMode}`);
 

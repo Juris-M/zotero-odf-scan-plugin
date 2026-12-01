@@ -44,8 +44,10 @@ function createZoteroMock(options = {}) {
             async getByLibraryAndKeyAsync(libraryID, key) {
                 return items[key] || null;
             },
-            async getAsync(id) {
-                return Object.values(items).find(i => i.id === id) || null;
+            // Like Zotero.Items.getAsync: accepts one ID or an array of IDs
+            async getAsync(ids) {
+                const one = id => Object.values(items).find(i => i.id === id) || null;
+                return Array.isArray(ids) ? ids.map(one).filter(Boolean) : one(ids);
             }
         },
 

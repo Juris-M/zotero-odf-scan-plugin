@@ -74,7 +74,10 @@ Loaded by both `odfScan.js` paths before either converter is loaded. Contains ev
 - Pandoc syntax parsing: `parsePandocCitationGroup`, `parsePandocLocator`, `labelToPandocLocator`
 - Zotero item lookup: `findItemByCitationKey`, `getItemByURI`
 - URI construction: `buildItemURI`, `buildItemURIShort`, `httpURIToShort`
-- XML escaping: `escapeXml`
+- XML escaping: `escapeXml`, `unescapeXml`
+- Marker regex shared by DOCX and ODF-pandoc flows: `markerRegex()` (prefix/URI fields exclude braces, like ODF's `rexText`)
+- Locators: `splitLocatorLabel` ("p. 33-35" → `33-35`/`page`, used when writing CSL JSON), `formatPandocLocator` (CSL → pandoc text, braces non-numeric locators)
+- Short URI expansion when an item isn't in the library: `shortURIToHTTP` (zu:/zg: → zotero.org HTTP URI)
 - Text-based marker↔pandoc converters used by the ODF pandoc flows:
   - `pandocToMarkersText(content)` — pandoc plain text → scannable cite markers (ODF mode)
   - `markersToPandoc(content)` — scannable cite markers → pandoc plain text
@@ -104,7 +107,7 @@ DOCX-specific logic only. Format-agnostic utilities live in `citationUtils.js`.
   - `pandocToMarkers(content)` — pandoc syntax → scannable cite markers (DOCX/Word XML mode)
   - `pandocToCitationsDirect(content)` — pandoc syntax → Zotero Word fields directly
   - `markersToCitations(content)` — scannable cite markers → Word field XML
-- DOCX-only utilities (not in citationUtils.js): `extractTextRuns`, `rebuildParagraph`, `replaceAsync`, `buildWordField`, `generateCitationID`, `buildCitationData`, `buildCitationDataFromURI`
+- DOCX-only utilities (not in citationUtils.js): `findZoteroFields` (run-based field scanner; tolerates `<w:rPr>` and split instrText), `extractTextRuns`, `rebuildParagraph`, `replaceAsync`, `buildWordField`, `generateCitationID`, `buildCitationData`, `buildCitationDataFromURI`
 
 #### `odfScan.css` — dialog styles
 
@@ -156,6 +159,7 @@ npm run test:all       # lint + tests
 - **Unit tests** (`test/unit/`) — test pure functions from `citationUtils.js` and `docxConverter.js`
 - **Integration tests** (`test/integration/`) — test full conversion pipelines using XML fixtures in `test/fixtures/` and a Zotero mock at `test/helpers/zotero-mock.js`
 - Tests run entirely in Node.js; no running Zotero instance needed
+- **End-to-end tests** (`test/e2e/`, see its README) — run the plugin inside a real Zotero (Develop profile, data dir `~/Zotero-dev-data`) through the zotero-dev MCP server: fixture library, conversion through the real dialog, Zotero refresh of the output in memory, in Word (`word.ps1`) and in LibreOffice (`lo_refresh.py`), with PDFs to inspect. Not part of `npm test`.
 
 ---
 

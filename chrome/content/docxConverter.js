@@ -311,7 +311,7 @@ var DOCXConverter = {
     async markersToCitations(content) {
         this.log("Converting markers to citations");
 
-        const markerRegex = /\{\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|}]*?)\s*\}/g;
+        const markerRegex = CitationUtils.markerRegex();
 
         // First pass: collect all markers with their byte positions in content.
         // Store the raw regex groups so parseMarkerToCitationItem can be called once per marker
@@ -320,13 +320,22 @@ var DOCXConverter = {
         let match;
         while ((match = markerRegex.exec(content)) !== null) {
             const [fullMatch, prefixRaw, citeRaw, locatorRaw, suffixRaw, uriRaw] = match;
+            // A marker never spans paragraphs or field code. If it appears to, the '{'
+            // belongs to something else (stray text, an existing field) — retry one
+            // character further on so a real marker inside the span is still found.
+            if (/<\/w:p>|<w:instrText|<w:fldChar/.test(fullMatch)) {
+                markerRegex.lastIndex = match.index + 1;
+                continue;
+            }
             // Word may insert <w:proofErr/> or split runs within a marker's text.
-            // Strip XML tags from each field so the citation data stays clean.
-            const prefix = this.stripXmlTags(prefixRaw);
-            const citeClean = this.stripXmlTags(citeRaw);
-            const locator = this.stripXmlTags(locatorRaw);
-            const suffix = this.stripXmlTags(suffixRaw);
-            const uri = this.stripXmlTags(uriRaw);
+            // Strip XML tags from each field and decode entities (&amp; etc.) so the
+            // citation data holds plain text; it is re-escaped once when written back.
+            const clean = s => CitationUtils.unescapeXml(this.stripXmlTags(s));
+            const prefix = clean(prefixRaw);
+            const citeClean = clean(citeRaw);
+            const locator = clean(locatorRaw);
+            const suffix = clean(suffixRaw);
+            const uri = clean(uriRaw);
             const { cite, suppressAuthor } = CitationUtils.parseMarkerToCitationItem(
                 prefix, citeClean, locator, suffix, uri
             );
@@ -383,12 +392,15 @@ var DOCXConverter = {
                 if (item) {
                     citationItem.uris = [await CitationUtils.buildItemURI(item)];
                 } else {
-                    this.log(`Warning: Item not found for URI: ${m.uri.trim()}, using URI directly`);
+                    // The Word plugin only understands full HTTP URIs, so expand zu:/zg:
+                    // short forms ourselves (as the ODF converter does).
+                    citationItem.uris = [CitationUtils.shortURIToHTTP(m.uri.trim())];
+                    this.log(`Warning: Item not found for URI: ${m.uri.trim()}, using ${citationItem.uris[0]}`);
                 }
                 citationItems.push(citationItem);
             }
 
-            const formattedCitation = group.markers[0].cite || "Citation";
+            const formattedCitation = CitationUtils.formatPlaceholder(group.markers.map(m => m.cite)) || "Citation";
             const citationData = {
                 citationID: this.generateCitationID(),
                 properties: { formattedCitation, plainCitation: formattedCitation },
@@ -415,86 +427,98 @@ var DOCXConverter = {
     },
 
     /**
+     * Find all Zotero citation fields in Word XML.
+     *
+     * Walks the <w:r> runs and tracks fldChar begin/separate/end so that runs
+     * carrying formatting (<w:rPr>) before the fldChar, instrText split over many
+     * runs, and nested fields are all handled. Returns
+     * [{ start, end, citationData }] for each field whose instruction is
+     * "ADDIN ZOTERO_ITEM CSL_CITATION {json}" with parseable JSON, in document order.
+     */
+    findZoteroFields(content) {
+        const runRegex = /<w:r(?:\s[^>]*)?>[\s\S]*?<\/w:r>/g;
+        const fields = [];
+        let depth = 0;
+        let current = null;
+        let match;
+        while ((match = runRegex.exec(content)) !== null) {
+            const run = match[0];
+            const fldChar = run.match(/<w:fldChar\b[^>]*w:fldCharType="(begin|separate|end)"/);
+            if (fldChar && fldChar[1] === 'begin') {
+                depth++;
+                if (depth === 1) current = { start: match.index, instrText: '', inInstr: true };
+                continue;
+            }
+            if (!current) continue;
+            if (fldChar && fldChar[1] === 'separate') {
+                if (depth === 1) current.inInstr = false;
+                continue;
+            }
+            if (fldChar && fldChar[1] === 'end') {
+                depth--;
+                if (depth === 0) {
+                    current.end = match.index + run.length;
+                    fields.push(current);
+                    current = null;
+                }
+                continue;
+            }
+            if (depth === 1 && current.inInstr) {
+                const instrRegex = /<w:instrText(?:\s[^>]*)?>([^<]*)<\/w:instrText>/g;
+                let im;
+                while ((im = instrRegex.exec(run)) !== null) current.instrText += im[1];
+            }
+        }
+
+        const result = [];
+        for (const f of fields) {
+            const instrText = CitationUtils.unescapeXml(f.instrText);
+            const jsonMatch = instrText.match(/ADDIN ZOTERO_ITEM CSL_CITATION\s+(\{[\s\S]*\})\s*$/);
+            if (!jsonMatch) continue;
+            try {
+                const citationData = JSON.parse(jsonMatch[1]);
+                if (!citationData.citationItems || citationData.citationItems.length === 0) {
+                    this.log("Warning: Zotero field without citation items");
+                    continue;
+                }
+                result.push({ start: f.start, end: f.end, citationData });
+            } catch (e) {
+                this.log("Error parsing Zotero field JSON: " + e);
+            }
+        }
+        return result;
+    },
+
+    /**
      * Convert citations to markers in DOCX content
      */
     async citationsToMarkers(content) {
         this.log("Converting citations to markers");
 
-        // Word fields can have instrText split across multiple w:r elements with different formatting
-        // We need to find the complete field structure and extract all instrText content
-
-        // Find all complete Word fields: from fldChar begin to fldChar end
-        const fieldRegex = /<w:r[^>]*><w:fldChar\s+w:fldCharType="begin"[^>]*\/><\/w:r>([\s\S]*?)<w:r[^>]*><w:fldChar\s+w:fldCharType="end"[^>]*\/><\/w:r>/g;
-
+        const fields = this.findZoteroFields(content);
         let convertedCount = 0;
-        let tempContent = content;
+        let result = content;
 
-        // Find and replace each citation field
-        tempContent = tempContent.replace(fieldRegex, (fullMatch, fieldContent) => {
-            try {
-                // Extract all instrText content from within the field
-                const instrTextRegex = /<w:instrText[^>]*>([^<]*)<\/w:instrText>/g;
-                let instrText = '';
-                let instrMatch;
-                while ((instrMatch = instrTextRegex.exec(fieldContent)) !== null) {
-                    instrText += instrMatch[1];
-                }
+        // Replace right-to-left so earlier offsets stay valid
+        for (let i = fields.length - 1; i >= 0; i--) {
+            const { start, end, citationData } = fields[i];
+            const cite = citationData.properties?.plainCitation || "";
 
-                // Check if this is a Zotero citation field
-                if (!instrText.includes('ADDIN ZOTERO_ITEM CSL_CITATION')) {
-                    return fullMatch; // Not a Zotero field, leave unchanged
-                }
-
-                this.log("Found Zotero field, instrText length: " + instrText.length);
-
-                // Extract JSON from instrText - find the JSON object after CSL_CITATION
-                const jsonMatch = instrText.match(/ADDIN ZOTERO_ITEM CSL_CITATION\s+(\{[\s\S]*\})\s*$/);
-                if (!jsonMatch) {
-                    this.log("Warning: Could not extract JSON from instrText");
-                    return fullMatch;
-                }
-
-                const jsonStr = jsonMatch[1];
-                this.log("Extracted JSON, length: " + jsonStr.length);
-
-                // Parse citation JSON
-                const citationData = JSON.parse(jsonStr);
-                this.log("Found citation: " + JSON.stringify(citationData).substring(0, 100));
-
-                // Extract all citation items
-                if (!citationData.citationItems || citationData.citationItems.length === 0) {
-                    this.log("Warning: No citation items found");
-                    return fullMatch;
-                }
-
-                const cite = citationData.properties?.plainCitation || "";
-
-                // Build one marker per citation item
-                const markers = [];
-                for (const citItem of citationData.citationItems) {
-                    const marker = CitationUtils.buildMarkerForItem(citItem, cite);
-                    if (marker) markers.push(marker);
-                }
-
-                if (markers.length === 0) return fullMatch;
-
-                // Wrap all markers in Word text runs
-                const markerXml = markers.map(m => `<w:r><w:t>${CitationUtils.escapeXml(m)}</w:t></w:r>`).join('');
-
-                convertedCount++;
-                this.log(`Converted citation to ${markers.length} marker(s)`);
-
-                return markerXml;
-
-            } catch (e) {
-                this.log("Error parsing citation: " + e);
-                this.log(e.stack);
-                return fullMatch;
+            // Build one marker per citation item
+            const markers = [];
+            for (const citItem of citationData.citationItems) {
+                const marker = CitationUtils.buildMarkerForItem(citItem, cite);
+                if (marker) markers.push(marker);
             }
-        });
+            if (markers.length === 0) continue;
+
+            const markerXml = markers.map(m => `<w:r><w:t xml:space="preserve">${CitationUtils.escapeXml(m)}</w:t></w:r>`).join('');
+            result = result.substring(0, start) + markerXml + result.substring(end);
+            convertedCount++;
+        }
 
         this.log(`Converted ${convertedCount} citations to markers`);
-        return tempContent;
+        return result;
     },
 
     /**
@@ -505,56 +529,34 @@ var DOCXConverter = {
     async citationsToPandoc(content) {
         this.log("Converting citations to pandoc syntax");
 
-        const fieldRegex = /<w:r[^>]*><w:fldChar\s+w:fldCharType="begin"[^>]*\/><\/w:r>([\s\S]*?)<w:r[^>]*><w:fldChar\s+w:fldCharType="end"[^>]*\/><\/w:r>/g;
-
+        const fields = this.findZoteroFields(content);
         let convertedCount = 0;
-        const matches = [];
-        let match;
-
-        // Collect all matches first (we need async lookups)
-        while ((match = fieldRegex.exec(content)) !== null) {
-            matches.push({ fullMatch: match[0], fieldContent: match[1], index: match.index });
-        }
 
         // Process in reverse order to preserve indices
         let result = content;
-        for (let i = matches.length - 1; i >= 0; i--) {
-            const m = matches[i];
+        for (let i = fields.length - 1; i >= 0; i--) {
+            const m = { index: fields[i].start, end: fields[i].end };
+            const citationData = fields[i].citationData;
             try {
-                // Extract all instrText content
-                const instrTextRegex = /<w:instrText[^>]*>([^<]*)<\/w:instrText>/g;
-                let instrText = '';
-                let instrMatch;
-                while ((instrMatch = instrTextRegex.exec(m.fieldContent)) !== null) {
-                    instrText += instrMatch[1];
-                }
-
-                if (!instrText.includes('ADDIN ZOTERO_ITEM CSL_CITATION')) {
-                    continue; // Not a Zotero field
-                }
-
-                const jsonMatch = instrText.match(/ADDIN ZOTERO_ITEM CSL_CITATION\s+(\{[\s\S]*\})\s*$/);
-                if (!jsonMatch) continue;
-
-                const citationData = JSON.parse(jsonMatch[1]);
-                if (!citationData.citationItems || citationData.citationItems.length === 0) continue;
-
                 // Build pandoc citation for each citation item
                 const pandocParts = [];
                 for (const citItem of citationData.citationItems) {
                     const uri = citItem.uris && citItem.uris.length > 0 ? citItem.uris[0] : null;
-                    if (!uri) continue;
 
-                    const item = await CitationUtils.getItemByURI(uri);
-                    if (!item) {
-                        this.log(`Warning: Item not found for URI: ${uri}`);
-                        continue;
-                    }
-
-                    // Get citation key - prefer citationKey field, fall back to item key
+                    // Get citation key - prefer the library item's citationKey field,
+                    // then the key embedded in the field's itemData, then the item key
                     let citekey = '';
-                    try { citekey = item.getField('citationKey') || ''; } catch(e) {}
-                    if (!citekey) citekey = item.citationKey || item.key;
+                    const item = uri ? await CitationUtils.getItemByURI(uri) : null;
+                    if (item) {
+                        try { citekey = item.getField('citationKey') || ''; } catch(e) {}
+                        if (!citekey) citekey = item.citationKey || item.key;
+                    } else {
+                        citekey = citItem.itemData?.['citation-key'] || '';
+                        if (!citekey) {
+                            this.log(`Warning: Item not found for URI: ${uri}`);
+                            continue;
+                        }
+                    }
 
                     // Build individual pandoc cite entry
                     let entry = '';
@@ -572,15 +574,10 @@ var DOCXConverter = {
                     entry += '@' + citekey;
 
                     // Locator
+                    // Locator: "45" → "p. 45"; non-numeric ones are braced so pandoc
+                    // keeps them as the locator ("p. {ii, A-D}")
                     if (citItem.locator) {
-                        const label = citItem.label || 'page';
-                        let loc = citItem.locator;
-                        // If locator is bare (starts with digit), prepend the label prefix.
-                        // If it already contains the prefix (our stored format), use as-is.
-                        if (/^\d/.test(loc)) {
-                            loc = CitationUtils.labelToPandocLocator(label) + loc;
-                        }
-                        entry += ', ' + loc;
+                        entry += ', ' + CitationUtils.formatPandocLocator(String(citItem.locator), citItem.label);
                     }
 
                     // Suffix
@@ -594,9 +591,9 @@ var DOCXConverter = {
                 if (pandocParts.length === 0) continue;
 
                 const pandocCite = '[' + pandocParts.join('; ') + ']';
-                const pandocXml = `<w:r><w:t>${CitationUtils.escapeXml(pandocCite)}</w:t></w:r>`;
+                const pandocXml = `<w:r><w:t xml:space="preserve">${CitationUtils.escapeXml(pandocCite)}</w:t></w:r>`;
 
-                result = result.substring(0, m.index) + pandocXml + result.substring(m.index + m.fullMatch.length);
+                result = result.substring(0, m.index) + pandocXml + result.substring(m.end);
                 convertedCount++;
                 this.log(`Converted citation to pandoc: ${pandocCite}`);
 
@@ -927,8 +924,11 @@ var DOCXConverter = {
                     const uri = await CitationUtils.buildItemURI(item);
                     const citationItem = { uris: [uri] };
                     if (entry.locator) {
-                        citationItem.locator = entry.locator;
-                        citationItem.label = entry.label || "page";
+                        // Store the bare locator + CSL label ("p. 33-35" → "33-35"/page),
+                        // as Zotero itself does
+                        const split = CitationUtils.splitLocatorLabel(entry.locator);
+                        citationItem.locator = split.locator;
+                        citationItem.label = split.hasPrefix ? split.label : (entry.label || "page");
                     }
                     if (entry.prefix) citationItem.prefix = entry.prefix;
                     if (entry.suffix) citationItem.suffix = entry.suffix;
@@ -952,7 +952,7 @@ var DOCXConverter = {
 
                 if (citationItems.length === 0) continue;
 
-                const formattedCitation = formattedParts.join('; ');
+                const formattedCitation = CitationUtils.formatPlaceholder(formattedParts);
                 const citationData = {
                     citationID: this.generateCitationID(),
                     properties: { formattedCitation, plainCitation: formattedCitation },
@@ -1007,7 +1007,7 @@ var DOCXConverter = {
                 if (locatorText.trim()) {
                     const locatorInfo = CitationUtils.parsePandocLocator(locatorText.trim());
                     if (locatorInfo.locator) {
-                        citationItem.locator = locatorInfo.locator;
+                        citationItem.locator = CitationUtils.splitLocatorLabel(locatorInfo.locator).locator;
                         citationItem.label = locatorInfo.label;
                         locator = locatorInfo.locator;
                     }

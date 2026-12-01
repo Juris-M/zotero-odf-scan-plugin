@@ -66,7 +66,8 @@ describe('markersToCitations', () => {
         // The JSON is XML-escaped in instrText, so " becomes &quot;
         const input = '<w:r><w:t>{ | Smith, A Great Paper (2020) | p. 45 | |zu:0:SMITH2020}</w:t></w:r>';
         const result = await DOCXScan.markersToCitations(input);
-        assert.ok(result.includes('&quot;locator&quot;:&quot;p. 45&quot;'), 'locator should appear in citationData');
+        assert.ok(result.includes('&quot;locator&quot;:&quot;45&quot;'), 'bare locator should appear in citationData');
+        assert.ok(result.includes('&quot;label&quot;:&quot;page&quot;'), 'label page should be set');
     });
 
     it('marker with prefix "see" → prefix in citationItem', async () => {

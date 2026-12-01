@@ -66,6 +66,118 @@ var CitationUtils = {
     },
 
     /**
+     * Regex source for a scannable cite marker { prefix | cite | locator | suffix | uri }.
+     * Mirrors the ODF converter's rexText: the prefix and URI fields may not contain
+     * braces, and no field may contain '}'.  Without these restrictions a stray '{'
+     * earlier in the document (plain text, or the JSON of an existing Zotero field)
+     * is taken as the start of the marker and everything up to the first pipe is
+     * swallowed into the prefix.
+     */
+    markerRegexSource: String.raw`\{\s*([^|{}]*?)\s*\|\s*([^|}]*?)\s*\|\s*([^|}]*?)\s*\|\s*([^|}]*?)\s*\|\s*([^|{}]*?)\s*\}`,
+
+    markerRegex() {
+        return new RegExp(CitationUtils.markerRegexSource, 'g');
+    },
+
+    /**
+     * Format a CSL locator + label as pandoc locator text, e.g.
+     *   ("45", "page")        → "p. 45"
+     *   ("ii, A-D", "page")   → "p. {ii, A-D}"   (braces so pandoc keeps it as locator)
+     *   ("p. 45", any)        → "p. 45"           (already carries a label prefix)
+     */
+    formatPandocLocator(locator, label) {
+        const loc = (locator || '').trim();
+        if (!loc) return '';
+        if (CitationUtils.splitLocatorLabel(loc).hasPrefix) return loc;
+        const prefix = CitationUtils.labelToPandocLocator(label || 'page');
+        if (/^\d[\d\-–—,\s]*$/.test(loc)) return prefix + loc;
+        return prefix + '{' + loc + '}';
+    },
+
+    /**
+     * Split a locator string that may carry a label prefix ("p. 33-35",
+     * "ch. 3", "pp. {ii, A-D}") into the bare locator and its CSL label.
+     * Returns { locator, label, hasPrefix }.  Without a recognized prefix the
+     * locator is returned unchanged with label "page".
+     */
+    splitLocatorLabel(text) {
+        const t = (text || '').trim();
+        for (const lp of CitationUtils.pandocLocatorPrefixes) {
+            const m = t.match(lp.pattern);
+            // Require the prefix to end in '.' or whitespace so e.g. "Notebook" is not "note"
+            if (m && /[.\s]$/.test(m[0])) {
+                let rest = t.substring(m[0].length).trim();
+                if (/^\{[^{}]*\}$/.test(rest)) rest = rest.slice(1, -1).trim();
+                if (rest) return { locator: rest, label: lp.label, hasPrefix: true };
+            }
+        }
+        let bare = t;
+        if (/^\{[^{}]*\}$/.test(bare)) bare = bare.slice(1, -1).trim();
+        return { locator: bare, label: 'page', hasPrefix: false };
+    },
+
+    /**
+     * Build the placeholder text shown for a new citation before Zotero refreshes it:
+     * the readable parts joined with "; " inside one pair of parentheses, matching
+     * the ODF output. Parts that already carry parentheses (e.g. "(Smith 2020)" from a
+     * Zotero → markers conversion) are unwrapped first, and duplicates are dropped
+     * (multi-item markers each repeat the whole citation text).
+     * Returns '' when there is no readable text.
+     */
+    formatPlaceholder(parts) {
+        const seen = new Set();
+        const inner = [];
+        for (const p of parts) {
+            let s = (p || '').trim();
+            if (CitationUtils.isWrappedInParens(s)) s = s.slice(1, -1).trim();
+            if (s && !seen.has(s)) { seen.add(s); inner.push(s); }
+        }
+        return inner.length ? `(${inner.join('; ')})` : '';
+    },
+
+    /** True if s is "( ... )" with the first '(' closed by the final ')'. */
+    isWrappedInParens(s) {
+        if (!s.startsWith('(') || !s.endsWith(')')) return false;
+        let depth = 0;
+        for (let i = 0; i < s.length; i++) {
+            if (s[i] === '(') depth++;
+            else if (s[i] === ')') {
+                depth--;
+                if (depth === 0) return i === s.length - 1;
+            }
+        }
+        return false;
+    },
+
+    /**
+     * Decode the XML entities that can appear in Word/ODF text content.
+     */
+    unescapeXml(text) {
+        return text
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+            .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+            .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+            .replace(/&amp;/g, '&');
+    },
+
+    /**
+     * Convert a short marker URI (zu:LIB:KEY / zg:GROUPID:KEY) to the full HTTP
+     * Zotero URI the Word/LibreOffice plugins expect.  Mirrors what the ODF
+     * converter does when composing citations.  Other URIs are returned unchanged.
+     */
+    shortURIToHTTP(uri) {
+        const m = uri.match(/^z([ug]):([^:]+):(.+)$/);
+        if (!m) return uri;
+        const [, type, lib, key] = m;
+        if (type === 'g') return `http://zotero.org/groups/${lib}/items/${key}`;
+        if (lib === '0') return `http://zotero.org/users/local/${Zotero.Users.getLocalUserKey()}/items/${key}`;
+        return `http://zotero.org/users/${lib}/items/${key}`;
+    },
+
+    /**
      * Convert scannable cite markers to pandoc citation syntax.
      * Marker format: { prefix | cite | locator | suffix | uri }
      * Adjacent markers (same-citation multi-item groups) are merged into one
@@ -74,7 +186,7 @@ var CitationUtils = {
     async markersToPandoc(content) {
         CitationUtils.log("Converting markers to pandoc syntax");
 
-        const markerRegex = /\{\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*([^|}]*?)\s*\}/g;
+        const markerRegex = CitationUtils.markerRegex();
         const allMatches = [];
         let match;
 
@@ -125,7 +237,7 @@ var CitationUtils = {
                 if (m.prefix) entry += m.prefix + ' ';
                 if (m.suppressAuthor) entry += '-';
                 entry += '@' + m.citekey;
-                if (m.locator) entry += ', ' + m.locator;
+                if (m.locator) entry += ', ' + CitationUtils.formatPandocLocator(m.locator, 'page');
                 if (m.suffix) entry += ', ' + m.suffix;
                 return entry;
             });
@@ -165,11 +277,23 @@ var CitationUtils = {
                 } else {
                     itemKey = uri.split('/items/')[1];
                     if (itemKey && itemKey.includes('_')) {
-                        itemKey = itemKey.split('_')[1];
+                        // zotero://select/items/LIBRARYID_KEY
+                        const [lib, key] = itemKey.split('_');
+                        if (/^\d+$/.test(lib)) libraryID = parseInt(lib);
+                        itemKey = key;
                     }
                 }
             } else if (uri.startsWith('zu:')) {
                 itemKey = uri.split(':')[2];
+            } else if (uri.startsWith('zg:')) {
+                // zg:GROUPID:KEY
+                const parts = uri.split(':');
+                libraryID = Zotero.Groups.getLibraryIDFromGroupID(parseInt(parts[1]));
+                itemKey = parts[2];
+                if (!libraryID) {
+                    CitationUtils.log("Warning: Group not found for URI: " + uri);
+                    return null;
+                }
             } else if (uri.includes('/items/')) {
                 if (uri.includes('/groups/')) {
                     const parts = uri.match(/\/groups\/(\d+)\/items\/(.+)/);
@@ -234,7 +358,10 @@ var CitationUtils = {
             try { year = item.getField('year') || ''; } catch(e) {
                 try { year = (item.getField('date') || '').match(/\d{4}/)?.[0] || ''; } catch(e2) {}
             }
-            return { item, firstCreator, title, year, uri };
+            // These go straight into ODF XML text, so escape them ("Cats & Dogs" would
+            // otherwise make content.xml malformed)
+            const esc = CitationUtils.escapeXml;
+            return { item, firstCreator: esc(firstCreator), title: esc(title), year: esc(String(year)), uri };
         };
 
         // Pass 1: bracket groups  [@key; @key2, p. 3]
@@ -325,7 +452,16 @@ var CitationUtils = {
     parsePandocCitationGroup(text) {
         const entries = [];
 
-        const parts = text.split(';');
+        // Split on ';' but not inside {...} so forced locators like {1; 3} survive
+        const parts = [];
+        let depth = 0, cur = '';
+        for (const ch of text) {
+            if (ch === '{') depth++;
+            else if (ch === '}' && depth > 0) depth--;
+            if (ch === ';' && depth === 0) { parts.push(cur); cur = ''; }
+            else cur += ch;
+        }
+        parts.push(cur);
 
         for (const part of parts) {
             const trimmed = part.trim();
@@ -432,6 +568,16 @@ var CitationUtils = {
             const m = text.match(lp.pattern);
             if (m) {
                 const rest = text.substring(m[0].length);
+                if (rest.trim().startsWith('{')) {
+                    // "pp. {ii, A-D}" — label prefix followed by a forced locator
+                    const braced = CitationUtils.parseBracedLocator(rest.trim());
+                    const inner = CitationUtils.splitLocatorLabel(braced.locator).locator;
+                    return {
+                        locator: inner ? lp.display + ' ' + inner : '',
+                        label: lp.label,
+                        suffix: braced.suffix
+                    };
+                }
                 const valueMatch = rest.match(/^([\d\-–—,\s]+)(.*)/);
                 if (valueMatch) {
                     return {
@@ -465,8 +611,8 @@ var CitationUtils = {
         try {
             CitationUtils.log("Searching for citationKey: " + citationKey);
 
+            // Search all libraries (My Library and groups), preferring My Library
             const s = new Zotero.Search();
-            s.libraryID = Zotero.Libraries.userLibraryID;
             s.addCondition('citationKey', 'is', citationKey);
             const ids = await s.search();
 
@@ -475,11 +621,14 @@ var CitationUtils = {
                 return null;
             }
 
-            if (ids.length > 1) {
+            const items = await Zotero.Items.getAsync(ids);
+            items.sort((a, b) => (a.libraryID === Zotero.Libraries.userLibraryID ? 0 : 1)
+                - (b.libraryID === Zotero.Libraries.userLibraryID ? 0 : 1));
+            if (items.length > 1) {
                 CitationUtils.log(`Warning: Multiple items found for citationKey: ${citationKey}, using first`);
             }
 
-            const item = await Zotero.Items.getAsync(ids[0]);
+            const item = items[0];
             CitationUtils.log(`Found item: ${item.getField('title')} (key: ${item.key})`);
             return item;
 
@@ -557,7 +706,12 @@ var CitationUtils = {
         if (!uri) return null;
         const shortURI = CitationUtils.httpURIToShort(uri);
         const prefix = citItem.prefix || "";
-        const locator = citItem.locator || "";
+        // Like the ODF converter, carry the locator label as a prefix ("p. 45", "ch. 3")
+        // so it survives the round trip through the marker.
+        let locator = (citItem.locator || "").trim();
+        if (locator && !CitationUtils.splitLocatorLabel(locator).hasPrefix) {
+            locator = CitationUtils.labelToPandocLocator(citItem.label || 'page') + locator;
+        }
         const suffix = citItem.suffix || "";
         const suppress = citItem["suppress-author"] ? "-" : "";
         return `{ ${prefix} | ${suppress}${formattedCite} | ${locator} | ${suffix} |${shortURI}}`;
@@ -579,8 +733,10 @@ var CitationUtils = {
         const citationItem = { uris: [uri.trim()] };
         if (prefix.trim()) citationItem.prefix = prefix.trim();
         if (locator.trim()) {
-            citationItem.locator = locator.trim();
-            citationItem.label = "page";
+            // "p. 33-35" → locator "33-35", label "page" — the form Zotero itself stores
+            const split = CitationUtils.splitLocatorLabel(locator);
+            citationItem.locator = split.locator;
+            citationItem.label = split.label;
         }
         if (suffix.trim()) citationItem.suffix = suffix.trim();
         if (suppressAuthor) citationItem["suppress-author"] = true;

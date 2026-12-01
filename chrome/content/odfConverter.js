@@ -336,7 +336,8 @@ var _ODFScanImpl = new function() {
         let tmplCitation = "<text:reference-mark-start text:name=\"ZOTERO_ITEM {&quot;properties&quot;:{&quot;formattedCitation&quot;:&quot;%{1}s&quot;},&quot;citationItems&quot;:%{2}s} RND%{3}s\"/>%{4}s<text:reference-mark-end text:name=\"ZOTERO_ITEM {&quot;properties&quot;:{&quot;formattedCitation&quot;:&quot;%{5}s&quot;},&quot;citationItems&quot;:%{6}s} RND%{7}s\"/>";
         let tmplText = "{ %{1}s | %{2}s | %{3}s | %{4}s |%{5}s}";
 
-        let rexPref = /<meta:user-defined meta:name="ZOTERO_PREF[^<]*?<\/meta:user-defined>/;
+        // global: Zotero splits prefs over ZOTERO_PREF_1, _2, ... and all of them must go
+        let rexPref = /<meta:user-defined meta:name="ZOTERO_PREF[^<]*?<\/meta:user-defined>/g;
         let rexLabels = /^((?:art|ch|Ch|subch|col|fig|l|n|no|op|p|pp|para|subpara|pt|r|sec|subsec|Sec|sv|sch|tit|vrs|vol)\\.)\\s+(.*)/;
         let rexBalancedTags = /(.*)<([-:a-zA-Z0-9]*)[^\/>]*>([^<]*)<\/([-:a-zA-Z0-9]*)[^>]*>(.*)/;
         let rexLink = /(<[^>]*xlink:href=\"([^\"]*)\"[^>]*>)\s*{([^\|{}]*)\|([^\|}]*)\|([^\|}]*)\|([^\|}]*)}\s*(<[^>]*>)/;
@@ -459,9 +460,9 @@ var _ODFScanImpl = new function() {
                 let count = 1;
                 for (let i=0,ilen=obj.citationItems.length;i<ilen;i+=1) {
                     let item = obj.citationItems[i];
-                    if (i === 0 && item["suppress-author"]) {
-                        m_plaintext = "-" + m_plaintext;
-                    }
+                    // Suppress-author is per item: mark each item's own marker
+                    // (previously only the first item could carry the "-")
+                    let itemPlaintext = item["suppress-author"] ? "-" + m_plaintext : m_plaintext;
                     let isUser = false;
                     // Zotero 6+ has only item.uris
                     if ((item.uri && item.uri.length) || (item.uris && item.uris.length)) {
@@ -548,7 +549,7 @@ var _ODFScanImpl = new function() {
                         }
                     }
                     replacement += tmplText.replace("%{1}s", item.prefix)
-                        .replace("%{2}s", m_plaintext)
+                        .replace("%{2}s", itemPlaintext)
                         .replace("%{3}s", item.locator)
                         .replace("%{4}s", item.suffix)
                         .replace("%{5}s", item.key);
@@ -915,6 +916,11 @@ var _ODFScanImpl = new function() {
             let encodeXML = new XMLSerializer();
 
             let doc = decodeXML.parseFromString(this.content,"application/xml");
+            // Don't silently write a <parsererror> document as the output
+            if (doc.documentElement.localName === "parsererror") {
+                throw new Error("Converted document is not well-formed XML: "
+                    + doc.documentElement.textContent.split("\n")[0]);
+            }
             let noteBodies = doc.getElementsByTagName("text:note-body");
             let stylesUsedInNotes = {};
 
