@@ -3,13 +3,13 @@
     "rtf-odf-scan-for-zotero@mystery-lab.com": {
       "updates": [
         {
-          "version": "3.2.2",
-          "update_link": "https://github.com/Juris-M/zotero-odf-scan-plugin/releases/download/v3.2.2/zotero-odf-scan-v3.2.2.xpi",
-          "update_hash": "sha256:22527a601fda07b8055b5bc9d4e05764578e51e07b95e21523f41ab0cace0e46",
+          "version": "3.3.0",
+          "update_link": "https://github.com/Juris-M/zotero-odf-scan-plugin/releases/download/v3.3.0/zotero-odf-scan-v3.3.0.xpi",
+          "update_hash": "sha256:d6ef2abb63e442526656fc981cb0761a39916ba1d7f9aa2f75ba54682270f7cf",
           "applications": {
             "zotero": {
               "strict_min_version": "7.0",
-              "strict_max_version": "9.0.*"
+              "strict_max_version": "11.0.*"
             }
           }
         }
