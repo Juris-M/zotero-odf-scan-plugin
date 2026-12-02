@@ -1,5 +1,7 @@
 # ODF/DOCX Scan for Zotero
 
+[![Zotero Plugins grade](https://zoteroplugins.org/badge/zotero-odf-scan-plugin.svg)](https://zoteroplugins.org/p/zotero-odf-scan-plugin)
+
 *ODF/DOCX Scan for Zotero* is an add-on for the [Zotero](https://www.zotero.org/) reference manager that lets you insert plain-text citation markers into any document and then convert them into active Zotero citations. This provides Zotero citation support for word processors without a dedicated Zotero plugin, such as [Scrivener](https://www.literatureandlatte.com/scrivener/overview).
 
 The add-on supports two citation marker formats:
